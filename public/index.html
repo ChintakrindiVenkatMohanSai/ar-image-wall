@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <title>AR Wall — Upload</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="ui">
+  <h2>AR Wall Images</h2>
+  <p>Upload images or PDFs → select one → go to AR</p>
+
+  <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp,application/pdf" multiple />
+  <button id="uploadBtn">Upload Files</button>
+
+  <div id="gallery"></div>
+  <div id="status">Ready...</div>
+
+  <button id="goToArBtn" disabled>→ Open AR Camera</button>
+</div>
+
+<script>
+// ----------------------------------------------------
+const fileInput   = document.getElementById('fileInput');
+const uploadBtn   = document.getElementById('uploadBtn');
+const gallery     = document.getElementById('gallery');
+const status      = document.getElementById('status');
+const goToArBtn   = document.getElementById('goToArBtn');
+
+let selectedUrls = [];
+
+uploadBtn.onclick = async () => {
+  const files = fileInput.files;
+  if (files.length === 0) return alert("Select at least one file");
+
+  status.textContent = "Uploading...";
+  uploadBtn.disabled = true;
+
+  const formData = new FormData();
+  for (let file of files) formData.append('files', file);
+
+  try {
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      body: formData
+    });
+    const data = await res.json();
+
+    if (!data.success) throw new Error(data.error || "Upload failed");
+
+    await showGallery(data.files);
+    status.textContent = "Upload complete. Tap an image → then open AR.";
+  } catch (err) {
+    status.textContent = "Error: " + err.message;
+    console.error(err);
+  } finally {
+    uploadBtn.disabled = false;
+  }
+};
+
+async function showGallery(urls) {
+  gallery.innerHTML = '';
+  selectedUrls = [];
+
+  for (let url of urls) {
+    const isPdf = url.toLowerCase().endsWith('.pdf');
+    let thumbSrc = url;
+
+    if (isPdf) {
+      thumbSrc = await getPdfThumbnail(url) || url;
+    }
+
+    const img = document.createElement('img');
+    img.src = thumbSrc;
+    img.className = 'thumb';
+    img.alt = url.split('/').pop();
+    img.onclick = () => {
+      document.querySelectorAll('.thumb').forEach(el => el.classList.remove('selected'));
+      img.classList.add('selected');
+      selectedUrls = [url]; // for simplicity — single selection
+      goToArBtn.disabled = false;
+      status.textContent = `Selected: ${url.split('/').pop()}`;
+    };
+
+    gallery.appendChild(img);
+  }
+
+  if (urls.length > 0) {
+    gallery.children[0].click(); // auto-select first
+  }
+}
+
+async function getPdfThumbnail(pdfUrl) {
+  try {
+    const pdfjs = window.pdfjsLib;
+    pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.worker.min.mjs';
+
+    const loadingTask = pdfjs.getDocument(pdfUrl);
+    const pdf = await loadingTask.promise;
+    const page = await pdf.getPage(1);
+    const scale = 1.2;
+    const viewport = page.getViewport({ scale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return canvas.toDataURL('image/png');
+  } catch (e) {
+    console.warn("PDF thumbnail failed", e);
+    return null;
+  }
+}
+
+goToArBtn.onclick = () => {
+  if (selectedUrls.length === 0) return;
+  const param = encodeURIComponent(JSON.stringify(selectedUrls));
+  window.location.href = `ar.html?images=${param}`;
+};
+
+// Load pdf.js once
+const script = document.createElement('script');
+script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.min.mjs';
+script.type = 'module';
+document.head.appendChild(script);
+</script>
+</body>
+</html>

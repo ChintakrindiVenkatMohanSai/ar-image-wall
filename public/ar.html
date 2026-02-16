@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <title>AR Wall — Camera</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    #ui { max-width: 280px; font-size: 14px; }
+    #backBtn { background: #d32; }
+  </style>
+</head>
+<body>
+
+<div id="ui">
+  <h3>AR View</h3>
+  <p>Point at wall → white circle → tap screen to place</p>
+  <p id="status">Loading AR...</p>
+  <button id="backBtn">← Back to Upload</button>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js';
+import { ARButton } from 'https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/webxr/ARButton.js';
+
+const status = document.getElementById('status');
+const backBtn = document.getElementById('backBtn');
+
+let camera, scene, renderer, reticle;
+let hitTestSource = null;
+let hitTestSourceRequested = false;
+let placed = [];
+let selectedTex = null;
+
+const params = new URLSearchParams(location.search);
+const imagesParam = params.get('images');
+let imageUrls = [];
+try {
+  imageUrls = JSON.parse(decodeURIComponent(imagesParam || '[]'));
+} catch(e) {
+  status.textContent = "Error reading images";
+}
+
+if (imageUrls.length === 0) {
+  status.textContent = "No images selected. Go back and choose one.";
+}
+
+// ────────────────────────────────────────────────
+async function init() {
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 40);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.xr.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x505050, 1.4));
+
+  // Reticle
+  const geo = new THREE.RingGeometry(0.14, 0.18, 32).rotateX(-Math.PI/2);
+  reticle = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color: 0x88ffaa,
+    opacity: 0.75,
+    transparent: true
+  }));
+  reticle.visible = false;
+  scene.add(reticle);
+
+  document.body.appendChild(ARButton.createButton(renderer, {
+    requiredFeatures: ['hit-test'],
+    optionalFeatures: ['dom-overlay'],
+    domOverlay: { root: document.getElementById('ui') }
+  }));
+
+  window.addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  renderer.domElement.addEventListener('pointerdown', onTap);
+
+  // Load first image as default texture
+  if (imageUrls.length > 0) {
+    selectedTex = await loadTexture(imageUrls[0]);
+    status.textContent = "Ready. Point at surface and tap to place.";
+  }
+
+  animate();
+}
+
+async function loadTexture(url) {
+  return new Promise((resolve, reject) => {
+    const loader = new THREE.TextureLoader();
+    loader.load(url, tex => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      resolve(tex);
+    }, undefined, reject);
+  });
+}
+
+function onTap() {
+  if (!reticle.visible || !selectedTex) return;
+
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.2, 1.2),
+    new THREE.MeshBasicMaterial({
+      map: selectedTex,
+      side: THREE.DoubleSide,
+      transparent: true
+    })
+  );
+
+  plane.position.copy(reticle.position);
+  plane.quaternion.copy(reticle.quaternion);
+
+  // Try to face camera direction horizontally
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  dir.y = 0; dir.normalize();
+  plane.lookAt(plane.position.clone().add(dir));
+
+  const aspect = selectedTex.image ? selectedTex.image.height / selectedTex.image.width : 1;
+  plane.scale.set(1, aspect, 1);
+
+  plane.userData = { baseScale: plane.scale.clone() };
+  scene.add(plane);
+  placed.push(plane);
+
+  status.textContent = "Placed! Pinch to zoom, drag to move.";
+}
+
+function animate() {
+  renderer.setAnimationLoop((time, frame) => {
+    if (frame) {
+      const session = renderer.xr.getSession();
+      const refSpace = renderer.xr.getReferenceSpace();
+
+      if (!hitTestSourceRequested) {
+        session.requestReferenceSpace('viewer').then(viewerRef => {
+          session.requestHitTestSource({ space: viewerRef })
+            .then(src => { hitTestSource = src; })
+            .catch(() => {});
+        });
+        hitTestSourceRequested = true;
+      }
+
+      if (hitTestSource) {
+        const hits = frame.getHitTestResults(hitTestSource);
+        if (hits.length > 0) {
+          reticle.visible = true;
+          reticle.matrix.fromArray(hits[0].getPose(refSpace).transform.matrix);
+        } else {
+          reticle.visible = false;
+        }
+      }
+    }
+
+    renderer.render(scene, camera);
+  });
+}
+
+// Basic pinch zoom + drag (on placed objects)
+let prevDist = -1;
+renderer.domElement.addEventListener('touchmove', e => {
+  if (e.touches.length === 2 && placed.length > 0) {
+    const t1 = e.touches[0], t2 = e.touches[1];
+    const dist = Math.hypot(t1.pageX - t2.pageX, t1.pageY - t2.pageY);
+
+    if (prevDist > 0) {
+      const factor = dist / prevDist;
+      const obj = placed[placed.length - 1]; // last placed
+      obj.scale.multiplyScalar(factor);
+    }
+    prevDist = dist;
+  }
+});
+
+renderer.domElement.addEventListener('touchend', () => prevDist = -1);
+
+backBtn.onclick = () => history.back();
+
+init().catch(err => {
+  status.textContent = "AR init failed: " + err.message;
+  console.error(err);
+});
+</script>
+</body>
+</html>
